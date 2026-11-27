@@ -97,14 +97,22 @@ per CEO: GET /api/news/rss/search?q="Full Name" [queryHint] when:30d    # existi
 keep headline iff not crypto/price-bait AND
      ( names CEO (full name or safe alias) AND tagCompanies(title) ∋ CEO company )
   OR ( full name AND AI/tech/energy context word )  OR ( distinctive full name w/o queryHint AND CEO/founder/chair )
-→ dedupe → enrich (same lexicon sentiment, source quality) → tie to company id
+→ dedupe → enrich (shared lexicon + CEO_EXTRA_LEXICON, source quality) → tie to company id
 score = round(100·Σ(w·s)/Σw) over 30 d, w = sentimentWeight (as themes); <2 headlines → null "not enough coverage"
 event tags (regex on title): departure, succession, health, investigation, controversy, insider selling,
                              political, deal, product, earnings — shown on every headline
-key-man risk: High     = same event kind from ≥3 distinct sources in 14 d (departure/health, or investigation/controversy)
-              Elevated = ≥1 departure/succession/health/investigation/controversy/insider-selling headline in 30 d,
-                         or score ≤ −30 with ≥3 headlines
-              Low      = ≥2 headlines, neither ; Not rated = <2 headlines
+key-man flag (on matched headlines BEFORE near-duplicate merge, last 7 d, sources compared case-insensitively):
+              High     = a hard tag (departure|succession|health|investigation) from ≥2 different sources
+              Elevated = any one tag of departure|succession|health|investigation|controversy|insider selling|political
+                         from ≥2 different sources
+              Low      = neither ; <2 matched headlines (30 d) → "Not enough coverage" for score AND flag
+              card lists each tag that met the rule with its sources + headlines (also key_man_evidence in /api/signals)
+CEO_EXTRA_LEXICON (newsFeed.ts) — CEO PULSE ONLY: legal/governance terms (sued, probed, subpoena(ed), oust(ed), indicted,
+              charged, fraud, spy/spying, espionage, scandal, affair, resign(s/ed), fired, raid, fined, sanctioned,
+              layoff…) and missing positive inflections (surged, soared, jumped, rallied, partnerships…); "fine" is
+              not scored, only "fined". Looked up only when a token is not in the shared LEXICON:
+              scoreSentiment(title, extra) / enrich(…, extra); only ceoPulse.ts passes it. News Pulse, Theme Scores,
+              company/market news scores and the composite call scoreSentiment(title) → shared LEXICON only.
 CEO share = live main-feed headlines tagged with the company (30 d) that also name the CEO / all such (n ≥ 3)
 default sort: score among CEOs with ≥2 headlines (never raw volume); no "vs typical" baseline (no history yet)
 sleeve exposure (also a card on AI Trader): per sleeve, latest equity record positions → value;
