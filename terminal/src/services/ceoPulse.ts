@@ -6,7 +6,7 @@
  * Pipeline (all client-side, reusing the News refresher):
  *   one Google News RSS query per CEO via the existing /api/news proxy (server 15-min cache, X-Refresh on force)
  *   → parseRss → relevance filter (must name the CEO AND relate to their company) → dedupe → enrich
- *   (same lexicon sentiment, source quality, category) → event tags → per-CEO score.
+ *   (shared lexicon + CEO_EXTRA_LEXICON — extra terms used only here —, source quality, category) → event tags → per-CEO score.
  *
  * Score  = round(100 × Σ(wᵢ·sᵢ) / Σwᵢ) over the last 30 days, wᵢ = sentimentWeight (quality × recency × coverage),
  *          identical to Theme Scores. Fewer than MIN_CEO_HEADLINES headlines → null ("not enough coverage").
@@ -14,7 +14,7 @@
  */
 import type { Company, Relationship } from '../types';
 import { CEOS, type CeoEntry } from '../data/ceos';
-import { dedupe, enrich, parseRss, pool, sentimentWeight, tagCompanies, type NewsItem, type RawNews } from './newsFeed';
+import { CEO_EXTRA_LEXICON, dedupe, enrich, parseRss, pool, sentimentWeight, tagCompanies, type NewsItem, type RawNews } from './newsFeed';
 import type { BotEquity, BotTrade, TraderData } from './trader';
 
 export const MIN_CEO_HEADLINES = 2;
@@ -85,21 +85,53 @@ export function eventTags(title: string): CeoEventTag[] {
 /* Key-man risk (headline heuristic, display-only)                     */
 /* ------------------------------------------------------------------ */
 
-export type KeyManRisk = 'High' | 'Elevated' | 'Low' | 'Not rated';
-export const RISK_TAGS: CeoEventTag[] = ['departure', 'succession', 'health', 'investigation', 'controversy', 'insider selling'];
+export type KeyManRisk = 'High' | 'Elevated' | 'Low' | 'Not enough coverage';
+/** Tags that can raise the flag. Hard events alone can make it High. */
+export const RISK_TAGS: CeoEventTag[] = ['departure', 'succession', 'health', 'investigation', 'controversy', 'insider selling', 'political'];
+export const HARD_TAGS: CeoEventTag[] = ['departure', 'succession', 'health', 'investigation'];
+export const KEY_MAN_WINDOW_DAYS = 7;
+export const KEY_MAN_MIN_SOURCES = 2;
 export const KEY_MAN_RULES =
-  `High = the same kind of event reported by ≥3 different sources in 14d — departure/health (any), or investigation/controversy. ` +
-  `Elevated = ≥1 risk headline (departure, succession, health, investigation, controversy, insider selling) in 30d, OR score ≤ −30 with ≥3 headlines. ` +
-  `Low = ≥${MIN_CEO_HEADLINES} headlines and neither. Not rated = fewer than ${MIN_CEO_HEADLINES} headlines.`;
+  `High = a hard event (departure, succession, health or investigation) reported by ≥${KEY_MAN_MIN_SOURCES} different sources in the last ${KEY_MAN_WINDOW_DAYS} days. ` +
+  `Elevated = the same event tag (departure, succession, health, investigation, controversy, insider selling or political) reported by ≥${KEY_MAN_MIN_SOURCES} different sources in the last ${KEY_MAN_WINDOW_DAYS} days. ` +
+  `Low = neither. Fewer than ${MIN_CEO_HEADLINES} matched headlines (30 days) = “Not enough coverage” for both score and flag.`;
 
-function keyManRisk(items: CeoHeadline[], score: number | null, now: number): KeyManRisk {
-  if (items.length < MIN_CEO_HEADLINES) return 'Not rated';
-  const d14 = items.filter((i) => now - Date.parse(i.publishedAt) <= 14 * 86400000);
-  const risky = items.filter((i) => i.events.some((t) => RISK_TAGS.includes(t)));
-  const sources = (tags: CeoEventTag[]) => new Set(d14.filter((i) => i.events.some((t) => tags.includes(t))).map((i) => i.source.toLowerCase())).size;
-  if (sources(['departure', 'health']) >= 3 || sources(['investigation', 'controversy']) >= 3) return 'High';
-  if (risky.length >= 1 || (score != null && score <= -30 && items.length >= 3)) return 'Elevated';
-  return 'Low';
+/** One tag that met the ≥2-different-sources rule, with the headlines that satisfied it. */
+export interface KeyManEvidence {
+  tag: CeoEventTag;
+  hard: boolean;
+  sources: string[];
+  headlines: { title: string; source: string; url: string; publishedAt: string }[];
+}
+
+/**
+ * Counted on the matched headlines BEFORE near-duplicate merging, so the same story from two outlets counts as two
+ * sources (that is exactly what "reported by ≥2 different sources" means). Sources are compared case-insensitively.
+ */
+function keyManRisk(raw: RawNews[], matched: number, now: number): { risk: KeyManRisk; evidence: KeyManEvidence[] } {
+  if (matched < MIN_CEO_HEADLINES) return { risk: 'Not enough coverage', evidence: [] };
+  const recent = raw.filter((r) => now - Date.parse(r.publishedAt) <= KEY_MAN_WINDOW_DAYS * 86400000).map((r) => ({ r, tags: eventTags(r.title) }));
+  const evidence: KeyManEvidence[] = [];
+  for (const tag of RISK_TAGS) {
+    const hits = recent.filter((x) => x.tags.includes(tag));
+    const bySource = new Map<string, RawNews>();
+    for (const { r } of hits.sort((a, b) => b.r.publishedAt.localeCompare(a.r.publishedAt))) {
+      const k = r.source.trim().toLowerCase();
+      if (!bySource.has(k)) bySource.set(k, r);
+    }
+    if (bySource.size >= KEY_MAN_MIN_SOURCES) {
+      const hs = [...bySource.values()];
+      evidence.push({
+        tag,
+        hard: HARD_TAGS.includes(tag),
+        sources: hs.map((h) => h.source),
+        headlines: hs.map((h) => ({ title: h.title, source: h.source, url: h.url, publishedAt: h.publishedAt })),
+      });
+    }
+  }
+  evidence.sort((a, b) => Number(b.hard) - Number(a.hard) || b.sources.length - a.sources.length);
+  const risk: KeyManRisk = evidence.some((e) => e.hard) ? 'High' : evidence.length ? 'Elevated' : 'Low';
+  return { risk, evidence };
 }
 
 /* ------------------------------------------------------------------ */
@@ -192,8 +224,8 @@ export interface CeoResult {
   tagCounts: [CeoEventTag, number][];
   driver: string;
   risk: KeyManRisk;
-  /** Headlines carrying a key-man event tag (what set the flag) */
-  riskItems: CeoHeadline[];
+  /** Tags that met the key-man rule, with the sources / headlines that satisfied it */
+  evidence: KeyManEvidence[];
   fetchedAt: string | null;
   fetched: boolean;
 }
@@ -207,7 +239,7 @@ export function computeCeoResults(cache: Cache, companies: Company[], now = Date
       .map((m) => {
         const companyId = ceoMatch(ceo, m.item.title, companies);
         if (!companyId) return null;
-        return { ...enrich(m.item, m.dupes, companies, true), events: eventTags(m.item.title), companyId };
+        return { ...enrich(m.item, m.dupes, companies, true, CEO_EXTRA_LEXICON), events: eventTags(m.item.title), companyId };
       })
       .filter((x): x is CeoHeadline => !!x);
     let sw = 0;
@@ -217,6 +249,11 @@ export function computeCeoResults(cache: Cache, companies: Company[], now = Date
       sw += w;
       s += w * i.sentiment;
     }
+    const km = keyManRisk(
+      raw.filter((r) => ceoMatch(ceo, r.title, companies)),
+      items.length,
+      now
+    );
     const score = items.length >= MIN_CEO_HEADLINES && sw > 0 ? Math.round((100 * s) / sw) : null;
     const top = [...items].sort((a, b) => sentimentWeight(b, now) - sentimentWeight(a, now)).slice(0, 3);
     const counts = new Map<CeoEventTag, number>();
@@ -236,8 +273,8 @@ export function computeCeoResults(cache: Cache, companies: Company[], now = Date
       top,
       tagCounts,
       driver,
-      risk: keyManRisk(items, score, now),
-      riskItems: items.filter((i) => i.events.some((t) => RISK_TAGS.includes(t))),
+      risk: km.risk,
+      evidence: km.evidence,
       fetchedAt: e?.ok ? e.fetchedAt : null,
       fetched: !!e?.ok,
     };
@@ -269,6 +306,7 @@ export function ceoSnapshot(results: CeoResult[]) {
       score: r.score,
       headlines: r.count,
       key_man_risk: r.risk,
+      key_man_evidence: r.evidence.map((e) => ({ tag: e.tag, hard: e.hard, sources: e.sources })),
       event_tags: Object.fromEntries(r.tagCounts),
       updated_at: r.fetchedAt,
     }));

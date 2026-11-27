@@ -2536,3 +2536,7 @@ body {
 .keyman-body li { margin: 0.15rem 0; }
 @media (max-width: 768px) { .keyman-body { font-size: 0.85rem; } }
 #ceo-pulse { scroll-margin-top: calc(var(--header-h) + 8px); }
+.ceo-flag ul { margin: 0.15rem 0 0; padding-left: 1rem; }
+.ceo-flag li { margin: 0.12rem 0; color: #d5deec; }
+.ceo-flag a { color: #ffcc80; }
+.ceo-score.none { font-size: 0.6rem; font-weight: 500; max-width: 6.5rem; white-space: normal; line-height: 1.2; }

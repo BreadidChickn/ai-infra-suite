@@ -350,6 +350,21 @@ export const LEXICON: Record<string, number> = {
   volatile: -0.6, volatility: -0.6, uncertainty: -0.9, shortfall: -1.2, writedown: -1.4, 'write-down': -1.4,
 };
 
+/**
+ * CEO Pulse–only extra terms (legal / governance / leadership words and missing positive inflections).
+ * Used ONLY by ceoPulse.ts via enrich(..., CEO_EXTRA_LEXICON). The shared LEXICON above — and therefore News Pulse,
+ * Theme Scores, per-company news scores, market scores and the composite — never sees these.
+ * None of these keys exist in LEXICON, so base weights are never overridden. "fine" is deliberately absent (only "fined").
+ */
+export const CEO_EXTRA_LEXICON: Readonly<Record<string, number>> = {
+  sued: -1.2, probes: -1.2, probed: -1.1, probing: -1, subpoena: -1.2, subpoenaed: -1.3, investigations: -1, investigated: -1.1,
+  oust: -1.3, ousted: -1.5, ouster: -1.4, indicted: -1.8, indictment: -1.8, charged: -1, fraud: -1.8,
+  spy: -1.3, spying: -1.3, espionage: -1.6, scandal: -1.6, affair: -0.8, resign: -1.2, resigns: -1.3, resigned: -1.3,
+  fired: -1.3, raid: -1.3, raided: -1.3, fined: -1.3, sanctioned: -1.3, layoff: -1.2,
+  partnerships: 0.6, surged: 1.8, surging: 1.8, soared: 1.8, soaring: 1.8, jumped: 1.4, rallied: 1.4, gained: 0.9,
+  beating: 1.2,
+};
+
 /** Shown in the UI help so the documented size never drifts from the code. */
 export const LEXICON_SIZE = Object.keys(LEXICON).length;
 export const PHRASE_COUNT = PHRASES.length;
@@ -361,7 +376,7 @@ const NEGATORS = new Set(['not', 'no', 'never', 'without', "won't", "isn't", "do
  * sum of lexicon weights (phrases first; a negator within the previous 2 tokens flips a term ×−0.7),
  * normalised as s / √(s² + 6) — a VADER-style squash so one strong word ≈ ±0.6 and stacked words approach ±1.
  */
-export function scoreSentiment(title: string): { score: number; hits: string[] } {
+export function scoreSentiment(title: string, extra?: Readonly<Record<string, number>>): { score: number; hits: string[] } {
   let lower = ` ${title.toLowerCase()} `;
   let sum = 0;
   const hits: string[] = [];
@@ -374,7 +389,7 @@ export function scoreSentiment(title: string): { score: number; hits: string[] }
   }
   const toks = lower.split(/[^a-z0-9'-]+/).filter(Boolean);
   toks.forEach((t, i) => {
-    const w = LEXICON[t];
+    const w = LEXICON[t] ?? extra?.[t];
     if (w == null) return;
     const negated = NEGATORS.has(toks[i - 1]) || NEGATORS.has(toks[i - 2]);
     const v = negated ? -0.7 * w : w;
@@ -451,11 +466,12 @@ function hashId(s: string): string {
   return (h >>> 0).toString(36);
 }
 
-export function enrich(r: RawNews, dupes: number, companies: Company[], live: boolean): NewsItem {
+/** `extra` adds terms on top of the shared lexicon; only CEO Pulse passes it (CEO_EXTRA_LEXICON). */
+export function enrich(r: RawNews, dupes: number, companies: Company[], live: boolean, extra?: Readonly<Record<string, number>>): NewsItem {
   const comp = tagCompanies(r.title, companies);
   const markets = tagMarkets(r.title, comp, companies);
   const category = classify(r.title);
-  const { score, hits } = scoreSentiment(r.title);
+  const { score, hits } = scoreSentiment(r.title, extra);
   const relevance = Math.min(1, 0.25 * Math.min(comp.length, 2) + 0.15 * Math.min(markets.length, 2) + (CORE.test(r.title) ? 0.25 : 0));
   return {
     id: `n-${hashId(r.title)}`,
