@@ -379,8 +379,14 @@ A Sentiment-tab panel (deep link `/?tab=sentiment#ceo-pulse`) with live news sen
 - **Cards:** NVIDIA / Jensen Huang spotlight, then a sortable, segment-filtered grid: score (green ≥ +15, yellow, red ≤ −15), headline count,
   CEO share of the company’s news, top 3 headlines with source, time and link, event tags on every headline (departure, succession, health,
   investigation, controversy, insider selling, political, deal, product, earnings) and a “driven by” line built from those tags.
-- **Key-man risk** (Low / Elevated / High): a headline heuristic from the event tags, with a plain-language explainer of the dilemma.
-  Not backtested yet.
+- **Key-man risk:** High = a hard event (departure, succession, health or investigation) reported by ≥2 different sources in the last
+  7 days; Elevated = the same event tag (departure, succession, health, investigation, controversy, insider selling or political) from
+  ≥2 different sources in 7 days; otherwise Low. Fewer than 2 matched headlines → “Not enough coverage” for score and flag. Each flagged
+  card lists the sources and headlines that met the rule. A plain-language explainer covers the dilemma. Not backtested yet.
+- **CEO-only extra words:** CEO Pulse scores headlines with the shared lexicon plus a small CEO-only list (`CEO_EXTRA_LEXICON` in
+  `newsFeed.ts`): legal / governance words (sued, probed, indicted, fraud, spy, scandal, resigned, fired, fined, sanctioned, layoff …) and
+  missing positive inflections (surged, soared, rallied …). These extra words apply to **CEO Pulse only**. News Pulse, Theme Scores,
+  per-company and market news scores, the composite and every `/api/*` figure outside the `ceo` array use the shared lexicon unchanged.
 - **Sleeve exposure to flagged CEOs** (also a card on the AI Trader tab): per trader sleeve, the % of sleeve value in companies whose CEO is
   Elevated / High, plus a separate **linked exposure** % through the relationship graph (competitor edges excluded). It reads only the bot’s
   posted records: positions from the latest equity record, or, when a sleeve holds nothing, the latest planned orders, labeled DRY-RUN / PAPER.

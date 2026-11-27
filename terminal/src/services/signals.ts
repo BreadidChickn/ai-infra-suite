@@ -46,7 +46,8 @@ export function buildSignalsSnapshot(args: {
   /** Optional CEO Pulse rows (informational only — never feed the composite or mock index). */
   ceo?: {
     name: string; company: string; company_id: string; ticker: string | null; title: string;
-    score: number | null; headlines: number; key_man_risk: string; event_tags: Record<string, number>; updated_at: string | null;
+    score: number | null; headlines: number; key_man_risk: string; key_man_evidence: { tag: string; hard: boolean; sources: string[] }[];
+    event_tags: Record<string, number>; updated_at: string | null;
   }[];
   now?: number;
 }) {

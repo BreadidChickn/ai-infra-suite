@@ -20,13 +20,13 @@ const GROUPS: { id: string; label: string; segs: Segment[] }[] = [
 const groupOf = (s?: Segment) => GROUPS.find((g) => s && g.segs.includes(s))?.id ?? 'other';
 
 type SortKey = 'score' | 'score_asc' | 'coverage' | 'risk';
-const RISK_ORDER: Record<KeyManRisk, number> = { High: 0, Elevated: 1, Low: 2, 'Not rated': 3 };
+const RISK_ORDER: Record<KeyManRisk, number> = { High: 0, Elevated: 1, Low: 2, 'Not enough coverage': 3 };
 
 export const NOT_IN_COMPOSITE =
   'Context only: CEO news sentiment is a soft, headline-only signal. It is NOT included in the composite score and NOT used by the trader.';
 
 function ScorePill({ score }: { score: number | null }) {
-  if (score == null) return <span className="ceo-score none" title={`Fewer than ${MIN_CEO_HEADLINES} matching headlines in 30 days`}>n/a</span>;
+  if (score == null) return <span className="ceo-score none" title={`Fewer than ${MIN_CEO_HEADLINES} matching headlines in 30 days`}>Not enough coverage</span>;
   return (
     <span className={`ceo-score bg-${sentBand(score)}`} title={SENT_BAND_HELP}>
       {score > 0 ? '+' : ''}
@@ -37,8 +37,8 @@ function ScorePill({ score }: { score: number | null }) {
 
 function RiskBadge({ risk }: { risk: KeyManRisk }) {
   return (
-    <span className={`ceo-risk risk-${risk.replace(' ', '-').toLowerCase()}`} title={KEY_MAN_RULES}>
-      key-man: {risk}
+    <span className={`ceo-risk risk-${risk.replace(/ /g, '-').toLowerCase()}`} title={KEY_MAN_RULES}>
+      key-man: {risk === 'Not enough coverage' ? 'not enough coverage' : risk}
     </span>
   );
 }
@@ -70,7 +70,7 @@ function CeoCard({ r, onOpen, spotlight, share }: { r: CeoResult; onOpen: (id: s
   const [more, setMore] = useState(false);
   const list = more ? r.items.slice(0, 12) : r.top;
   return (
-    <article className={`ceo-card ${spotlight ? 'spot' : ''} risk-border-${r.risk.replace(' ', '-').toLowerCase()}`}>
+    <article className={`ceo-card ${spotlight ? 'spot' : ''} risk-border-${r.risk.replace(/ /g, '-').toLowerCase()}`}>
       <header>
         <div className="ceo-id">
           <h4>{r.ceo.name}</h4>
@@ -96,12 +96,29 @@ function CeoCard({ r, onOpen, spotlight, share }: { r: CeoResult; onOpen: (id: s
           CEO share {share ? `${Math.round(share.share * 100)}% of ${share.n}` : 'n/a'}
         </span>
       </div>
-      {r.riskItems.length > 0 && (
-        <p className="ceo-flag tiny">
-          Flag set by {r.riskItems.length} headline{r.riskItems.length === 1 ? '' : 's'}, e.g. “{r.riskItems[0].title}” — {r.riskItems[0].source}
-        </p>
+      {r.evidence.length > 0 && (
+        <div className="ceo-flag tiny">
+          <b>Flag rule met</b> (≥2 different sources, last 7 days):
+          <ul>
+            {r.evidence.map((e) => (
+              <li key={e.tag}>
+                <span className={`ceo-tag tag-${e.tag.replace(' ', '-')}`}>{e.tag}</span>
+                {e.hard ? ' hard event' : ''} · {e.sources.length} sources:{' '}
+                {e.headlines.slice(0, 3).map((h, k) => (
+                  <span key={h.url}>
+                    {k > 0 && '; '}
+                    <a href={h.url} target="_blank" rel="noreferrer" title={h.title}>
+                      {h.source}
+                    </a>
+                  </span>
+                ))}
+                {e.headlines.length > 3 ? ` +${e.headlines.length - 3} more` : ''}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
-      {r.score == null && r.fetched && <p className="panel-note">Not enough coverage (needs ≥{MIN_CEO_HEADLINES} matching headlines).</p>}
+      {r.score == null && r.fetched && <p className="panel-note">Not enough coverage (needs ≥{MIN_CEO_HEADLINES} matching headlines in 30 days) — no score and no key-man flag.</p>}
       <p className="ceo-driver">{r.driver}</p>
       {list.length > 0 && (
         <ul className="headline-list dense ceo-hl">
@@ -206,7 +223,7 @@ export function SleeveCeoExposure({
 
 /** Plain-language explainer for the key-man risk dilemma (advisor draft, edited). Live figures only; no invented stats. */
 function KeyManSection({ results, isMobile }: { results: CeoResult[]; isMobile: boolean }) {
-  const rated = results.filter((r) => r.risk !== 'Not rated');
+  const rated = results.filter((r) => r.risk !== 'Not enough coverage');
   const high = results.filter((r) => r.risk === 'High');
   const elev = results.filter((r) => r.risk === 'Elevated');
   return (
@@ -233,14 +250,14 @@ function KeyManSection({ results, isMobile }: { results: CeoResult[]; isMobile: 
         <p><b>How the terminal reads it.</b></p>
         <ul>
           <li><b>Sentiment score</b> — tone of the last 30 days of headlines naming the CEO (same weighting as Theme Scores). There is no history yet, so it is not compared with a “normal” level.</li>
-          <li><b>Key-man flag</b> (Low / Elevated / High) — set by event-tagged headlines about departure, succession, health, investigation, controversy / legal matters, or insider selling. The headline that set it off is shown on each card.</li>
+          <li><b>Key-man flag</b> — <b>High</b> when a hard event (departure, succession, health or investigation) is reported by at least 2 different sources in the last 7 days; <b>Elevated</b> when any one event tag (departure, succession, health, investigation, controversy, insider selling or political) is reported by at least 2 different sources in the last 7 days; otherwise <b>Low</b>. With fewer than 2 matched headlines the card says “Not enough coverage” instead of a score or flag. Each flagged card lists the sources and headlines that met the rule.</li>
           <li><b>CEO share</b> — how much of the company&apos;s live news also names the CEO, a rough gauge of dependence on one person.</li>
           <li><b>Sleeve exposure</b> — the share of each trader sleeve held in companies with a flagged CEO, directly and (separately) through the relationship graph.</li>
         </ul>
         <p><b>How to use it.</b></p>
         <ul>
           <li>A warning light for risk sizing and for weighing short- vs long-term views — not a buy or sell signal. Display-only: it does not feed the composite score or the trader.</li>
-          <li>One negative headline is noise; a flag matters when several sources report the same event.</li>
+          <li>One negative headline is noise, which is why a flag needs at least 2 different sources reporting the same kind of event within a week.</li>
           <li>Ways to reduce the risk: hold more names, cap each name&apos;s weight, and watch linked exposure, not just direct holdings.</li>
         </ul>
         <p>
@@ -319,7 +336,7 @@ export function CeoPulse({
     <div className="panel ceo-panel" id="ceo-pulse">
       <h3>
         CEO Pulse <span className="tiny muted">(news sentiment about the people running AI infrastructure · −100 → +100)</span>
-        <span className="help-dot" title={`Per-CEO Google News query (≤4 at a time, 15-min cache). A headline counts only if it names the CEO and relates to the company. Score = weighted mean sentiment over 30 days (quality × recency × coverage), shown only with ≥${MIN_CEO_HEADLINES} headlines. ${SENT_BAND_HELP}. Key-man risk: ${KEY_MAN_RULES}`}>
+        <span className="help-dot" title={`Per-CEO Google News query (≤4 at a time, 15-min cache). A headline counts only if it names the CEO and relates to the company. Score = weighted mean sentiment over 30 days (quality × recency × coverage), shown only with ≥${MIN_CEO_HEADLINES} headlines; uses the shared lexicon plus CEO-only legal / governance words (not used by News Pulse, Theme Scores or the composite). ${SENT_BAND_HELP}. Key-man risk: ${KEY_MAN_RULES}`}>
           ⓘ
         </span>
       </h3>

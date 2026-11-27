@@ -66,8 +66,10 @@ Every part carries: `schema` (`"ai-infra-signals/v1"`), `generated_at`, `news_mo
     "name": "Jensen Huang", "company": "NVIDIA", "company_id": "nvidia", "ticker": "NVDA",   // ticker null for private cos
     "title": "Founder, President & CEO",
     "score": -9,            // −100…100 weighted headline tone, 30 days; null = fewer than 2 matching headlines
+                            // (shared lexicon + CEO-only extra words; those extra words never affect any other field)
     "headlines": 36,        // matching headlines in 30 days (name + company / context filter, deduped)
-    "key_man_risk": "High", // High | Elevated | Low | Not rated (headline heuristic, see PSEUDOCODE.md §3)
+    "key_man_risk": "High", // High | Elevated | Low | "Not enough coverage" (rule: PSEUDOCODE.md §3, CEO Pulse)
+    "key_man_evidence": [{ "tag": "investigation", "hard": true, "sources": ["CNBC", "Axios"] }],  // tags that met ≥2-sources/7-day rule
     "event_tags": { "controversy": 25, "political": 13, "investigation": 5 },  // tag → headline count
     "updated_at": "2026-11-11T03:53:40.186Z"  // when this CEO's query was fetched
   }],
