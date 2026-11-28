@@ -140,11 +140,11 @@ def book_equity(book, prices):
 
 
 def reconcile(client, state_dir, prices=None, prev_state=None, start_cash=None, capital=100.0,
-              tol_usd=None, now=None):
+              tol_usd=None, now=None, write=True):
     """Rebuild every sleeve book from broker fills, check against positions, write state/sleeves.json.
     Returns {"ok", "state", "mismatches", "problems", "fills", "orders_seen", "at"}. Raises on fetch errors
     (callers must treat that as 'do not trade')."""
-    os.makedirs(state_dir, exist_ok=True)
+    if write: os.makedirs(state_dir, exist_ok=True)
     tol = float(os.environ.get("RECON_TOL_USD", 0.50)) if tol_usd is None else tol_usd
     prev = prev_state or {}
     cash0 = {s: float(capital) for s in SLEEVES}; cash0.update(start_cash or {})
@@ -173,6 +173,6 @@ def reconcile(client, state_dir, prices=None, prev_state=None, start_cash=None, 
     state = {"start": start, "sleeves": sleeves,
              "reconcile": {"ok": ok, "at": at, "orders_seen": len(orders), "fills": len(fills),
                            "mismatches": mism, "problems": problems, "tol_usd": tol}}
-    _write(os.path.join(state_dir, "sleeves.json"), state)
+    if write: _write(os.path.join(state_dir, "sleeves.json"), state)  # write=False: read-only (daily report)
     return {"ok": ok, "state": state, "mismatches": mism, "problems": problems, "fills": fills,
             "orders_seen": len(orders), "at": at}

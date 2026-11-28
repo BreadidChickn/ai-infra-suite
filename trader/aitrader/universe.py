@@ -2,7 +2,7 @@
 import json
 from .config import UNIVERSE_JSON
 
-_D = json.load(open(UNIVERSE_JSON))
+with open(UNIVERSE_JSON) as _fh: _D = json.load(_fh)
 COMPANIES = _D["companies"]
 RELATIONSHIPS = _D["relationships"]
 MARKETS = _D["markets"]

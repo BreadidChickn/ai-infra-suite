@@ -2,7 +2,7 @@
 ALPACA_API_SECRET_KEY). Live (api.alpaca.markets) only via Alpaca.for_mode('live'), which requires every
 live condition in live_guard and the SEPARATE keys ALPACA_LIVE_API_KEY_ID / ALPACA_LIVE_API_SECRET_KEY.
 Keys are never printed or logged. submit_order refuses unless dry_run=False AND DRY_RUN=false AND ALLOW_ORDERS=1."""
-import os, requests
+import os, time, requests
 from .config import CFG, STATE
 from . import live_guard
 
@@ -12,7 +12,9 @@ class Alpaca:
         env = os.environ if env is None else env
         self.mode, self.env = mode, env
         if mode == "paper":
-            if "paper-api" not in base: raise RuntimeError("paper mode must use paper-api.alpaca.markets")
+            from urllib.parse import urlparse
+            u = urlparse(str(base))
+            if u.scheme != "https" or u.hostname != "paper-api.alpaca.markets": raise RuntimeError("paper mode must use https://paper-api.alpaca.markets")
             kid, sec = env.get("ALPACA_API_KEY_ID"), env.get("ALPACA_API_SECRET_KEY")
             if not kid or not sec: raise RuntimeError("ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY not set")
         elif mode == "live":
@@ -33,7 +35,10 @@ class Alpaca:
         return cls(mode=mode, env=env, **kw)
 
     def _get(self, path, **params):
-        r = self.s.get(self.base + path, params=params, timeout=20)
+        for attempt in range(4):  # read-only GETs retry on rate limit / transient 5xx (never used for order submission)
+            r = self.s.get(self.base + path, params=params, timeout=20)
+            if r.status_code not in (429, 502, 503, 504) or attempt == 3: break
+            time.sleep(1.5 * (attempt + 1))
         if r.status_code >= 400:
             raise RuntimeError(f"GET {path} -> {r.status_code}: {r.text[:200]}")
         return r.json()
