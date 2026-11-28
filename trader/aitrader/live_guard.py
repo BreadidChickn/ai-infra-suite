@@ -14,6 +14,7 @@ equity / last_equity only ever lower that figure (extra cap). Day-start and peak
 No reconciled, matching book -> refused.
 Stdlib only so it can be unit-tested without network or pandas."""
 import json, os, sys, datetime as dt
+from .executor import await_fills, run_sequence
 
 
 def _read(path):
@@ -289,20 +290,11 @@ class LiveExecutor:
 
     def _await_sell_fills(self, ids):
         """Poll the broker for the submitted sells; returns filled proceeds (filled_qty x filled_avg_price).
-        Stops at LIVE_FILL_WAIT_S; whatever has not filled by then is NOT counted (buys get capped by cash)."""
-        get = getattr(self.c, "get_order", None)
-        if get is None: return 0.0
-        deadline = self.mono() + max(0.0, self.s["fill_wait"])
-        done, filled = {}, {}
-        while True:
-            for i in ids:
-                if i in done: continue
-                try: od = get(i) or {}
-                except Exception: continue
-                filled[i] = _num(od.get("filled_qty")) * _num(od.get("filled_avg_price"))
-                if od.get("status") in ("filled", "canceled", "expired", "rejected", "done_for_day"): done[i] = od.get("status")
-            if len(done) == len(ids) or self.mono() >= deadline or kill_switch(self.dir, self.env): break
-            self.sleep(1.0)
+        Stops at LIVE_FILL_WAIT_S; whatever has not filled by then is NOT counted (buys get capped by cash).
+        (Polling is the shared executor.await_fills, also used by the paper executor.)"""
+        if getattr(self.c, "get_order", None) is None: return 0.0
+        last, done = await_fills(self.c, ids, self.s["fill_wait"], self.sleep, self.mono, lambda: kill_switch(self.dir, self.env))
+        filled = {i: _num(od.get("filled_qty")) * _num(od.get("filled_avg_price")) for i, od in last.items()}
         total = round(sum(filled.values()), 2)
         self._log({"event": "sell_fills", "proceeds": total, "orders": len(ids),
                    "unfilled": [i for i in ids if done.get(i) != "filled"]})
@@ -348,31 +340,25 @@ class LiveExecutor:
         cash = float(ac.get("cash", 0))
         held = {p["symbol"]: float(p["qty"]) for p in self.c.positions()}
         budget = max(0.0, self.s["max_capital"] - deployed_usd)
-        results = []
-        # Phase 1: every sell (full exits and partial trims) goes out before any buy.
-        # Phase 2: wait for those sells to fill; only FILLED proceeds are added to cash and budget.
-        # Phase 3: buys, sized against cash after the sells (never more than the account holds: no margin).
-        sells = [o for o in orders if o.get("side") == "sell"]
-        rest = [o for o in orders if o.get("side") != "sell"]
-        killed, sell_ids = False, []
-        for o in sells:
-            if kill_switch(self.dir, self.env):
-                results.append(self._log({"event": "refused", "reason": "kill switch", "order": o})); killed = True; break
-            r = self._one(o, held, None)
-            results.append(r)
-            if r["event"] == "submitted" and r.get("broker_id"): sell_ids.append(r["broker_id"])
-        if killed: return results
-        proceeds = self._await_sell_fills(sell_ids) if sell_ids else 0.0
-        if proceeds > 0:
-            budget += proceeds  # sold market value leaves the $LIVE_MAX_CAPITAL deployed total
-            cash += proceeds
-            try:  # the broker's own cash figure is the hard ceiling: never buy with money the account does not show
-                fresh = _num(self.c.account().get("cash"), None)
-                if fresh is not None: cash = min(cash, fresh)
-            except Exception: pass
-        box = {"budget": budget, "cash": cash}
-        for o in rest:
-            if kill_switch(self.dir, self.env):
-                results.append(self._log({"event": "refused", "reason": "kill switch", "order": o})); break
-            results.append(self._one(o, held, box))
-        return results
+        # Sells (full exits and partial trims) go out before any buy (executor.run_sequence); then we wait for them
+        # to fill and only FILLED proceeds are added to cash and budget. Buys are sized against cash after the
+        # sells (never more than the account holds: no margin).
+        state = {"budget": budget, "cash": cash}
+
+        def after_sells(sell_ids):
+            proceeds = self._await_sell_fills(sell_ids) if sell_ids else 0.0
+            if proceeds > 0:
+                state["budget"] += proceeds  # sold market value leaves the $LIVE_MAX_CAPITAL deployed total
+                state["cash"] += proceeds
+                try:  # the broker's own cash figure is the hard ceiling: never buy with money the account does not show
+                    fresh = _num(self.c.account().get("cash"), None)
+                    if fresh is not None: state["cash"] = min(state["cash"], fresh)
+                except Exception: pass
+            return state
+
+        return run_sequence(
+            orders, lambda o, box: self._one(o, held, box),
+            lambda: kill_switch(self.dir, self.env),
+            lambda o: self._log({"event": "refused", "reason": "kill switch", "order": o}),
+            lambda r: r.get("broker_id") if r["event"] == "submitted" else None,
+            after_sells)

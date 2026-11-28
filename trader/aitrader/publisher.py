@@ -24,9 +24,46 @@ def _clean(d):
     return {k: v for k, v in d.items() if v is not None}
 
 
+# Alpaca order status -> contract trade status enum (filled|partially_filled|submitted|canceled|rejected|dry_run).
+# "accepted"/"new"/"pending_*" are still-working orders -> "submitted" ("accepted" itself is not in the contract enum).
+def trade_status(alpaca_status, filled_qty=0.0):
+    st = str(alpaca_status or "").lower()
+    if st == "filled": return "filled"
+    if st == "partially_filled": return "partially_filled"
+    if st in ("rejected", "suspended"): return "rejected"
+    if st in ("canceled", "expired", "done_for_day", "replaced"): return "partially_filled" if filled_qty and filled_qty > 0 else "canceled"
+    return "submitted"
+
+
+def _real_trade(o, price, plan, mi, base_signals, ts_now):
+    """Trade record from a REAL paper order: real Alpaca id, status and fills."""
+    fq = float(o.get("filled_qty") or 0); fp = o.get("filled_avg_price")
+    status = trade_status(o.get("status"), fq)
+    if o.get("event") == "error": status = "rejected"
+    filled = fq > 0 and fp
+    if filled: qty, px = fq, float(fp)
+    else:
+        px = float(price)
+        qty = float(o["qty"]) if "qty" in o else float(o["notional"]) / px
+    sent = o.get("sent") or {}
+    notional = qty * px if filled else (float(sent["notional"]) if "notional" in sent else (float(o["notional"]) if "notional" in o else qty * px))
+    bits = [f"PAPER order {o.get('order_id') or 'n/a'} {status}"]
+    if filled: bits.append(f"filled {fq:g} @ ${float(fp):.4f}")
+    if o.get("event") == "error": bits.append("broker error: " + str(o.get("skip_reason") or o.get("error") or "")[:300])
+    text = f"{'; '.join(bits)} — {o.get('why', 'weekly rebalance to target weight')}; plan as of close {plan['meta']['asof']}."
+    return _clean({
+        "id": (o.get("sent_client_order_id") or o["client_order_id"])[:80], "order_id": (o.get("order_id") or o["client_order_id"])[:80],
+        "ts": o.get("filled_at") or o.get("submitted_at") or ts_now, "ticker": o["symbol"], "side": o["side"],
+        "qty": round(qty, 9), "price": round(px, 4), "notional": round(notional, 2), "sleeve": o["sleeve"], "sleeve_label": LABELS[o["sleeve"]],
+        "status": status, "timeframe": "weekly", "mode": mi["mode"], "live_ack_at": mi.get("live_ack_at"),
+        "reason": {"text": text[:4000], "signals": base_signals}})
+
+
 def trades_from_plan(plan, mode=None):
     ts = now_iso(); out = []; mi = mode or {"mode": "paper"}
     for o in plan["orders"]:
+        real = o.get("dry_run") is False
+        if real and o.get("event") not in ("submitted", "error"): continue  # skipped/refused by the rails: no order exists at the broker
         sig = (plan.get("signals") or {}).get(o["symbol"], {}) or {}
         price = sig.get("price") or plan["meta"].get("prices", {}).get(o["symbol"])
         if not price or price <= 0: continue
@@ -38,6 +75,8 @@ def trades_from_plan(plan, mode=None):
             "sec_rev_yoy": sig.get("sec_rev_yoy"), "rel_degree": sig.get("rel_degree"), "graph_sent": sig.get("graph_sent"),
             "mom_6m_skip1w": sig.get("momentum"), "vol_60d": sig.get("vol"), "trend_sma50": sig.get("trend_ok"),
             "b_score": sig.get("B_score"), "src_news": sig.get("src_news"), "src_mock": sig.get("src_mock")}.items()}
+        if real:
+            out.append(_real_trade(o, price, plan, mi, signals, ts)); continue
         out.append(_clean({
             "id": o["client_order_id"], "order_id": o["client_order_id"], "ts": ts, "ticker": o["symbol"],
             "side": o["side"], "qty": round(qty, 6), "price": round(float(price), 4), "notional": round(notional, 2),
