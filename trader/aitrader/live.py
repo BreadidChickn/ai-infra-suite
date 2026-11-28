@@ -1,11 +1,13 @@
 """Live (paper) cycle: compute today's full signal set incl. news, build each sleeve's targets,
-diff vs its virtual $100 book, and emit orders tagged via client_order_id. Phase 1 = dry-run only.
+diff vs its virtual $100 book, and emit orders tagged via client_order_id. Default = dry run (no orders).
+With TRADING_MODE=paper (default) + DRY_RUN=false + ALLOW_ORDERS=1 the planned orders of ALL sleeves are executed on the
+Alpaca PAPER endpoint (paper.PaperExecutor) and the real order ids / statuses / fills are written into the plan JSON.
 
 Sleeves: A, B, C (placebo, fixed seed per date), D_SPY, D_EW. Each sleeve's book lives in state/sleeves.json
 (cash + shares), so sleeves sharing one paper account never get mixed up; Alpaca orders are tagged
 '<sleeve>-<YYYYMMDD>-<SYM>-<side>' (live: 'LIVE-' prefix) so fills can be attributed back.
 reconcile.reconcile() rebuilds those books from the broker's fills before every plan (the only writer of
-state/sleeves.json); a book/broker mismatch in live mode halts (state/LIVE_HALTED.json) with no orders."""
+state/sleeves.json); a book/broker mismatch in live mode halts (state/LIVE_HALTED.json) with no orders; in paper mode a mismatch also places no orders (recorded under plan["paper"])."""
 import json, os, sys, time, datetime as dt
 import numpy as np, pandas as pd
 from .config import CFG, STATE, REPORTS
@@ -14,13 +16,15 @@ from . import data, signals, portfolio, news, terminal_api
 from . import backtest5y as b5
 from .universe import neighbors
 from . import reconcile as recon_mod
+from . import paper
 
 SLEEVES = recon_mod.SLEEVES
 
 
 def load_state():
     f = os.path.join(STATE, "sleeves.json")
-    if os.path.exists(f): return json.load(open(f))
+    if os.path.exists(f):
+        with open(f) as fh: return json.load(fh)
     return {"start": CFG.START_DATE, "sleeves": {s: {"cash": CFG.CAPITAL, "shares": {}, "peak": CFG.CAPITAL, "paused": False} for s in SLEEVES}}
 
 
@@ -148,7 +152,9 @@ def plan_orders(state, tg, prices, day, close_all=False):
     return orders
 
 
-def run(dry_run=True):
+def run(dry_run=None, client=None):
+    """dry_run=True forces a plan-only run; None lets the environment decide (paper orders only when paper.execute_requested()).
+    client: injectable Alpaca-like client (tests); default = the real paper client."""
     os.makedirs(STATE, exist_ok=True); os.makedirs(REPORTS, exist_ok=True)
     sig, groups, meta, items, px, spy = compute_signals()
     state = load_state()
@@ -161,9 +167,10 @@ def run(dry_run=True):
     # Rebuild every sleeve book from broker fills BEFORE planning (writes state/sleeves.json atomically).
     from . import live_guard
     live_ready = CFG.TRADING_MODE == "live" and not live_guard.live_refusals(state_dir=STATE)
+    paper_exec = dry_run is not True and paper.execute_requested()
     try:
         from .alpaca import Alpaca
-        rc_client = Alpaca.for_mode() if live_ready else Alpaca()
+        rc_client = client or (Alpaca.for_mode() if live_ready else Alpaca())
         start_cash = {CFG.LIVE_SLEEVE: min(CFG.CAPITAL, CFG.LIVE_MAX_CAPITAL)} if live_ready else None
         rc = recon_mod.reconcile(rc_client, STATE, prices=prices, prev_state=state, start_cash=start_cash, capital=CFG.CAPITAL)
         state = rc["state"]
@@ -175,18 +182,42 @@ def run(dry_run=True):
         live_guard.write_halt(STATE, "reconcile mismatch: " + json.dumps(recon.get("mismatches") or recon.get("problems"), default=str)[:400],
                               close_all="not requested (book/broker mismatch; review manually)")
     orders = plan_orders(state, tg, prices, today, close_all)
-    acct = None
+    acct, a = None, None
     try:
         from .alpaca import Alpaca
-        a = Alpaca(); ac = a.account()
+        a = client or Alpaca(); ac = a.account()
         acct = {"status": ac.get("status"), "equity": ac.get("equity"), "buying_power": ac.get("buying_power")}
+        assets = {}  # one lookup per symbol (keeps the request count low)
         for o in orders:
-            asset = a.asset(o["symbol"])
+            if o["symbol"] not in assets: assets[o["symbol"]] = a.asset(o["symbol"])
+            asset = assets[o["symbol"]]
             o["alpaca_tradable"] = bool(asset and asset.get("tradable"))
             o["fractionable"] = bool(asset and asset.get("fractionable"))
-            o["result"] = a.submit_order({k: v for k, v in o.items() if k in ("symbol", "side", "type", "time_in_force", "client_order_id", "qty", "notional")}, dry_run=True)
+            if not paper_exec:
+                o["result"] = a.submit_order({k: v for k, v in o.items() if k in ("symbol", "side", "type", "time_in_force", "client_order_id", "qty", "notional")}, dry_run=True)
     except Exception as e:
         acct = {"error": str(e)[:200]}
+    paper_rec = None
+    if paper_exec:
+        # Real Alpaca PAPER orders for all sleeves. Never on a book that disagrees with the broker.
+        refused = []
+        if not recon["ok"]: refused.append("sleeve books not reconciled with broker: " + str(recon.get("error") or recon.get("mismatches") or recon.get("problems"))[:300])
+        if a is None or (acct or {}).get("error"): refused.append("paper account unreachable: " + str((acct or {}).get("error"))[:200])
+        if not refused:
+            ex, err = None, None
+            try:
+                ex = paper.PaperExecutor(a, STATE, state["sleeves"], prices, capital=CFG.CAPITAL, day=today)
+                ex.execute(orders)
+            except paper.PaperRefused as e:
+                refused.append(str(e))
+            except Exception as e:  # something broke mid-run: keep whatever was already sent in the plan
+                err = f"{type(e).__name__}: {str(e)[:200]}"
+            if ex is not None and ex.results:
+                paper.apply_results(orders, ex.results)
+                paper_rec = {"executed": True, "endpoint": paper.PAPER_HOST, "summary": paper.summarize(orders)}
+                if err: paper_rec["error"] = err
+            elif err: refused.append("paper executor failed before sending anything: " + err)
+        if refused: paper_rec = {"executed": False, "refused": refused, "note": "no orders placed"}
     ceo_raw = meta.pop("ceo_raw", [])
     try:
         from . import ceo_log
@@ -196,9 +227,11 @@ def run(dry_run=True):
         meta["ceo_pulse"] = {"error": str(e)[:200]}
     snap = {"meta": meta, "period": {"start": str(start), "end": str(end) if end else "ongoing", "close_all": close_all},
             "account": acct, "reconcile": recon, "targets": {k: v.round(4).to_dict() for k, v in tg.items()},
-            "signals": sig.astype(object).where(sig.notna(), None).to_dict(orient="index"), "orders": orders, "dry_run": True}
+            "signals": sig.astype(object).where(sig.notna(), None).to_dict(orient="index"), "orders": orders,
+            "dry_run": not (paper_rec and paper_rec["executed"])}
+    if paper_rec: snap["paper"] = paper_rec
     f = os.path.join(STATE, f"plan_{today:%Y%m%d}.json")
-    json.dump(snap, open(f, "w"), indent=1, default=str)
+    with open(f, "w") as fh: json.dump(snap, fh, indent=1, default=str)
     # Real money: only when every live condition holds (live_guard). Otherwise this block is a no-op.
     if CFG.TRADING_MODE == "live":
         refusals = live_guard.live_refusals(state_dir=STATE)
@@ -213,7 +246,7 @@ def run(dry_run=True):
                 snap["live"] = {"results": live_guard.LiveExecutor(client, STATE).execute(orders, deployed)}
             except live_guard.LiveRefused as e:
                 snap["live"] = {"refused": [str(e)]}
-            json.dump(snap, open(f, "w"), indent=1, default=str)
+            with open(f, "w") as fh: json.dump(snap, fh, indent=1, default=str)
     # NOTE: books in state/sleeves.json are rebuilt from broker fills by reconcile() at the start of the next run.
     return snap, f
 
@@ -221,4 +254,6 @@ def run(dry_run=True):
 if __name__ == "__main__":
     snap, f = run()
     print("plan:", f); print(json.dumps({k: snap[k] for k in ("meta", "period", "account", "targets")}, indent=1, default=str))
-    for o in snap["orders"]: print(o["sleeve"], o["side"], o["symbol"], o.get("notional", o.get("qty")), "tradable=", o.get("alpaca_tradable"), "frac=", o.get("fractionable"))
+    for o in snap["orders"]: print(o["sleeve"], o["side"], o["symbol"], o.get("notional", o.get("qty")), "tradable=", o.get("alpaca_tradable"), "frac=", o.get("fractionable"),
+                                   *(["->", o.get("event"), o.get("status")] if o.get("dry_run") is False else []))
+    if snap.get("paper"): print("paper:", json.dumps({k: v for k, v in snap["paper"].items()}, default=str))

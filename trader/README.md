@@ -46,6 +46,16 @@ Run:
 
 Never commit `.env` (it is git-ignored). Orders are never placed unless `DRY_RUN=false` **and** `ALLOW_ORDERS=1`.
 
+### Paper orders (Alpaca paper account, no real money)
+
+With `TRADING_MODE=paper` (default), `DRY_RUN=false`, `ALLOW_ORDERS=1` and paper keys set, `python -m aitrader.live` (or the one-command entrypoint below) sends the planned orders of **all** sleeves to `https://paper-api.alpaca.markets` only (any other endpoint is refused). Sells go out first, the bot waits for them to fill, then buys are sized from filled proceeds. Each sleeve trades only its own book (`state/sleeves.json`, rebuilt from broker fills before planning): buys never exceed the sleeve's cash + filled sell proceeds (no margin) or the $100 cap, long-only, non-fractionable assets are skipped with the reason recorded. A reconcile mismatch, a closed market, or the kill switch places no orders. Real order ids, statuses and fills go into `state/plan_YYYYMMDD.json` and are published to the terminal (`filled` / `partially_filled` / `submitted` / `canceled` / `rejected`, never `dry_run`). Re-running the same day never duplicates an order.
+
+```bash
+export DRY_RUN=false ALLOW_ORDERS=1      # TRADING_MODE defaults to paper
+.venv/bin/python -m aitrader.paper_cycle            # one cycle: market open? -> plan -> paper orders -> publish -> summary
+.venv/bin/python -m aitrader.paper_cycle --report   # read-only daily report (equity, vs SPY / vs D_EW, positions, fills); add --json
+```
+
 ## Real-money trading (opt-in, at your own risk)
 
 > **Read [DISCLAIMER.md](DISCLAIMER.md) first.** Software is provided as-is, not financial advice; the repo owner and contributors bear no responsibility for any losses. You bear all risk of loss. Backtest and paper results guarantee nothing.
@@ -78,7 +88,7 @@ Prices come from Yahoo Finance and news from Google News RSS, proxied by the ter
 
 | Path | Role |
 |---|---|
-| `aitrader/` | Package: signals, strategies, backtest, Alpaca paper client, publisher |
+| `aitrader/` | Package: signals, strategies, backtest, Alpaca paper client, paper executor (`paper.py`, `paper_cycle.py`), publisher |
 | `docs/bot-api-contract.md` | Terminal ⇄ bot API (copied from the terminal release) |
 | `PSEUDOCODE.md` / `API.md` | Strategy + publisher mapping |
 | `reports/` | Example 3y / 5y backtest charts and metrics |
