@@ -6,7 +6,7 @@ Live trading is REFUSED unless every one of these holds:
   separate live keys ALPACA_LIVE_API_KEY_ID / ALPACA_LIVE_API_SECRET_KEY (never the paper keys),
   no kill switch (state/KILL file or TRADING_HALT=1), not halted by a previous breach.
 Rails while live: LIVE_MAX_CAPITAL across all sleeves, one LIVE_SLEEVE only, LIVE_MAX_ORDER_USD per order,
-LIVE_DAILY_LOSS_LIMIT and LIVE_STOP_DRAWDOWN (halt + sell the live sleeve's own positions only), market hours only,
+LIVE_DAILY_LOSS_LIMIT and LIVE_STOP_DRAWDOWN (default 15%; halt + sell the live sleeve's own positions only), market hours only,
 long-only cash (no shorts, no margin; hedges via SH inverse ETF only). Every order is logged with reason.
 The two stops measure the BOT's own LIVE_SLEEVE equity (reconciled book cash + market value of its own
 shares, from state/sleeves.json written by reconcile.py), never whole-account equity; the account's
@@ -109,7 +109,7 @@ def settings(env=None):
         "sleeve": env.get("LIVE_SLEEVE", "B"),
         "max_order": _f(env, "LIVE_MAX_ORDER_USD", 50),
         "daily_loss": _f(env, "LIVE_DAILY_LOSS_LIMIT", 0.05),
-        "stop_dd": _f(env, "LIVE_STOP_DRAWDOWN", env.get("STOP_DRAWDOWN", 0.25)),
+        "stop_dd": _f(env, "LIVE_STOP_DRAWDOWN", 0.15),  # owner 2026-11-27: live stop 15%, independent of paper STOP_DRAWDOWN
         "halt_env": env.get("TRADING_HALT") == "1",
         "fill_wait": _f(env, "LIVE_FILL_WAIT_S", 30),   # seconds to wait for sell fills before sizing buys
     }

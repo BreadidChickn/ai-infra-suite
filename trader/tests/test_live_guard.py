@@ -290,3 +290,10 @@ class TestPublisherMode(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveStopDefault(unittest.TestCase):
+    def test_live_stop_defaults_to_15pct_independent_of_paper_stop(self):
+        self.assertAlmostEqual(lg.settings(live_env())["stop_dd"], 0.15)
+        self.assertAlmostEqual(lg.settings(live_env(STOP_DRAWDOWN="0.25"))["stop_dd"], 0.15)
+        self.assertAlmostEqual(lg.settings(live_env(LIVE_STOP_DRAWDOWN="0.10"))["stop_dd"], 0.10)
